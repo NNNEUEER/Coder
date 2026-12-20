@@ -25,12 +25,12 @@ class Agent:
             agent_type = AgentType(agent_type)
         self.agent_type: AgentType = agent_type
 
-        # Set up trajectory recording
+        # 启动日志记录
         if trajectory_file is not None:
             self.trajectory_file: str = trajectory_file
             self.trajectory_recorder: TrajectoryRecorder = TrajectoryRecorder(trajectory_file)
         else:
-            # Auto-generate trajectory file path
+            # 自己生成一个日志文件
             self.trajectory_recorder = TrajectoryRecorder()
             self.trajectory_file = self.trajectory_recorder.get_trajectory_path()
 
@@ -42,7 +42,7 @@ class Agent:
 
                 self.agent_config: AgentConfig = config.trae_agent
 
-                self.agent: TraeAgent = TraeAgent(
+                self.agent: TraeAgent = TraeAgent(# 构造Agent实例
                     self.agent_config, docker_config=docker_config, docker_keep=docker_keep
                 )
 
@@ -64,7 +64,7 @@ class Agent:
     ):
         self.agent.new_task(task, extra_args, tool_names)
 
-        if self.agent.allow_mcp_servers:
+        if self.agent.allow_mcp_servers:# MCP服务
             if self.agent.cli_console:
                 self.agent.cli_console.print("Initialising MCP tools...")
             await self.agent.initialise_mcp()

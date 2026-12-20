@@ -1,287 +1,143 @@
-# Trae Agent
+# Coder
 
-[![arXiv:2507.23370](https://img.shields.io/badge/TechReport-arXiv%3A2507.23370-b31a1b)](https://arxiv.org/abs/2507.23370)
-[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/) [![许可证：MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![提交前检查](https://github.com/bytedance/trae-agent/actions/workflows/pre-commit.yml/badge.svg)](https://github.com/bytedance/trae-agent/actions/workflows/pre-commit.yml)
-[![单元测试](https://github.com/bytedance/trae-agent/actions/workflows/unit-test.yml/badge.svg)](https://github.com/bytedance/trae-agent/actions/workflows/unit-test.yml)
-[![Discord](https://img.shields.io/discord/1320998163615846420?label=Join%20Discord&color=7289DA)](https://discord.gg/VwaQ4ZBHvC)
+Coder 是一个在终端中运行的编程智能体。你可以指定一个 Git 仓库，用自然语言描述问题，让模型调用工具阅读源码、修改文件、运行测试，并把代码差异和执行过程保存下来。
 
-**Trae Agent** 是一个基于大语言模型（LLM）的软件工程智能体，适用于各类软件开发任务。它通过命令行界面接收自然语言指令，调用多种工具和模型服务来完成复杂的软件工程流程。
+本项目基于**字节跳动（ByteDance）开源的 [Trae Agent](https://github.com/bytedance/trae-agent)** 二次开发，由本仓库独立维护。Coder 提取了上游的命令行运行核心，保留了 `trae-cli` 命令和 `trae_agent` Python 包名。上游的基准评测、测试套件和 CI 工作流未随核心代码迁入。
 
-技术细节请参阅[项目技术报告](https://arxiv.org/abs/2507.23370)。
+## 快速开始
 
-Trae Agent 上游项目仍在积极开发中。相关资料见上游的[项目路线图](https://github.com/bytedance/trae-agent/blob/main/docs/roadmap.md)和[贡献指南](https://github.com/bytedance/trae-agent/blob/main/CONTRIBUTING.md)。
+### 1. 安装
 
-Trae Agent 的命令行智能体采用透明、模块化的架构，研究人员和开发者可以方便地修改、扩展和分析各个组件，用于**研究 AI 智能体架构、开展消融实验和开发新的智能体能力**。这种**面向研究的设计**让学术界和开源社区都能参与改进，并基于现有框架探索新的智能体应用。
+准备好 Git、[uv](https://docs.astral.sh/uv/) 和 Python 3.12。以下命令均从 Coder 仓库运行。
 
-## ✨ 功能特性
-
-- 🌊 **Lakeview** 为智能体的各个执行步骤生成简短摘要。
-- 🤖 **多模型支持**涵盖 OpenAI、Anthropic、Doubao、Azure、OpenRouter、Ollama 和 Google Gemini 的 API。
-- 🛠️ **工具生态**提供文件编辑、Bash 命令执行和顺序思考等工具。
-- 🎯 **交互模式**通过对话界面支持迭代开发。
-- 📊 **轨迹记录**详细保存智能体的操作，便于调试和分析。
-- ⚙️ **灵活配置**采用 YAML，并支持环境变量。
-- 🚀 **便捷安装**支持使用 pip 安装。
-
-## 🚀 安装
-
-### 环境要求
-- UV (https://docs.astral.sh/uv/)
-- 所选模型服务的 API 密钥，例如 OpenAI、Anthropic、Google Gemini 或 OpenRouter。
-
-### 安装步骤
-
-在本仓库根目录运行以下命令。`evaluation` 依赖组提供了 CLI 启动时导入的 `docker` 和 `pexpect`。
-
-```sh
+```bash
+git clone https://github.com/NNNEUEER/Coder.git
+cd Coder
 uv sync --locked --no-dev --extra evaluation
 uv run --no-sync trae-cli --help
+uv run --no-sync trae-cli tools
 ```
 
-<a name="configuration"></a>
-## ⚙️ 配置
+当前 CLI 启动时会导入 `docker` 和 `pexpect`，这两个 Python 包在 [pyproject.toml](pyproject.toml) 的 `evaluation` 依赖组中。本机模式无需启动 Docker 服务。
 
-### YAML 配置（推荐）
+<a id="configuration"></a>
 
-1. 复制示例配置文件。
-   ```bash
-   cp trae_config.yaml.example trae_config.yaml
-   ```
+### 2. 配置模型
 
-2. 编辑 `trae_config.yaml`，填写你的 API 凭据和所需配置。
+在仓库根目录新建 `trae_config.yaml`。下面的配置只启用一个模型和四个内置工具。将 `your-model-id` 替换成账号可用、支持工具调用的模型 ID。这里的 `openai` 适配器调用 Responses API。
 
 ```yaml
 agents:
   trae_agent:
-    enable_lakeview: true
-    model: trae_agent_model  # Trae Agent 使用的模型配置名称
-    max_steps: 200  # 智能体允许执行的最大步数
-    tools:  # Trae Agent 可用的工具
-      - bash
-      - str_replace_based_edit_tool
-      - sequentialthinking
-      - task_done
+    model: coder
+    max_steps: 20
+    enable_lakeview: false
+    tools: [bash, str_replace_based_edit_tool, sequentialthinking, task_done]
 
-model_providers:  # 模型服务商配置
-  anthropic:
-    api_key: your_anthropic_api_key
-    provider: anthropic
+model_providers:
   openai:
-    api_key: your_openai_api_key
     provider: openai
+    api_key: ""
 
 models:
-  trae_agent_model:
-    model_provider: anthropic
-    model: claude-sonnet-4-20250514
+  coder:
+    model_provider: openai
+    model: "your-model-id"
     max_tokens: 4096
-    temperature: 0.5
+    temperature: 0.2
+    top_p: 1
+    top_k: 0
+    max_retries: 2
+    parallel_tool_calls: false
 ```
 
-Git 会忽略 `trae_config.yaml`，以保护其中的 API 密钥。
+`agents.trae_agent.model` 引用的是 `models` 下的配置名 `coder`，实际发送给服务商的模型 ID 写在 `models.coder.model`。保留空的 `api_key` 字段，在本地 `.env` 文件中设置密钥，或使用同名环境变量。
 
-### 自定义 API 基础地址
-如需使用自定义 API 地址，在 `provider` 后添加 `base_url` 字段，写法如下。
-
+```dotenv
+OPENAI_API_KEY=your-api-key
 ```
-openai:
-    api_key: your_openrouter_api_key
-    provider: openai
-    base_url: https://openrouter.ai/api/v1
-```
-字段缩进只使用空格，制表符（`\t`）会导致格式错误。
-
-### 通过环境变量配置
-
-也可以通过环境变量配置 API 密钥，并将这些变量保存到 `.env` 文件中。
 
 ```bash
-export OPENAI_API_KEY="your-openai-api-key"
-export OPENAI_BASE_URL="your-openai-base-url"
-export ANTHROPIC_API_KEY="your-anthropic-api-key"
-export ANTHROPIC_BASE_URL="your-anthropic-base-url"
-export GOOGLE_API_KEY="your-google-api-key"
-export GOOGLE_BASE_URL="your-google-base-url"
-export OPENROUTER_API_KEY="your-openrouter-api-key"
-export OPENROUTER_BASE_URL="https://openrouter.ai/api/v1"
-export DOUBAO_API_KEY="your-doubao-api-key"
-export DOUBAO_BASE_URL="https://ark.cn-beijing.volces.com/api/v3/"
+uv run --no-sync trae-cli show-config
 ```
 
-### MCP 服务（可选）
+`show-config` 可检查服务商、模型、密钥加载状态和步数上限。它不会发起推理请求。`.env` 和 `trae_config.yaml` 已在 [.gitignore](.gitignore) 中排除。
 
-要启用模型上下文协议（MCP）服务，请在配置文件中添加 `mcp_servers` 配置段。
+其他适配器包括 Anthropic、Azure OpenAI、Google、OpenRouter、豆包和 Ollama。切换时请同步调整 `model_provider` 和对应的服务商配置。需要步骤摘要或外部工具时，可参考[完整配置示例](trae_config.yaml.example)，其中启用了 Lakeview 和 Playwright MCP。
 
-```yaml
-mcp_servers:
-  playwright:
-    command: npx
-    args:
-      - "@playwright/mcp@0.0.27"
-```
+### 3. 运行第一个任务
 
-配置优先级从高到低依次为命令行参数、配置文件、环境变量、默认值。
-
-如果仍在使用旧版 JSON 格式，请参阅[旧版配置说明](docs/legacy_config.md)。建议迁移到 YAML。
-
-## 📖 使用方法
-
-### 基本命令
+先让 Coder 解释自己的命令行入口。
 
 ```bash
-# 执行简单任务
-trae-cli run "Create a hello world Python script"
-
-# 查看配置
-trae-cli show-config
-
-# 启动交互模式
-trae-cli interactive
+uv run --no-sync trae-cli run "阅读 pyproject.toml 和 CLI 源码，说明 trae-cli run 如何启动任务。不要修改文件。" --working-dir .
 ```
 
-### 各模型服务商的命令示例
+> **执行权限**　默认情况下，命令和文件编辑使用当前用户的权限。提示词中的“不要修改文件”无法限制工具权限。请在可信项目中运行，开始前先检查 `git status`，并妥善保存已有改动。
+
+## 修改代码与检查结果
+
+假设同级目录 `../demo` 是一个 Git 仓库，其中已跟踪的 `calc.py` 把加法误写成了减法。下面的命令要求 Coder 修复问题，并分别保存补丁和执行轨迹。
 
 ```bash
-# OpenAI
-trae-cli run "Fix the bug in main.py" --provider openai --model gpt-4o
-
-# Anthropic
-trae-cli run "Add unit tests" --provider anthropic --model claude-sonnet-4-20250514
-
-# Google Gemini
-trae-cli run "Optimize this algorithm" --provider google --model gemini-2.5-flash
-
-# OpenRouter（可访问多家模型服务商）
-trae-cli run "Review this code" --provider openrouter --model "anthropic/claude-3-5-sonnet"
-trae-cli run "Generate documentation" --provider openrouter --model "openai/gpt-4o"
-
-# Doubao
-trae-cli run "Refactor the database module" --provider doubao --model doubao-seed-1.6
-
-# Ollama（本地模型）
-trae-cli run "Comment this code" --provider ollama --model qwen3
+uv run --no-sync trae-cli run "修复 calc.py 中 add(2, 3) 返回 -1 的问题，运行相关测试并说明结果。" --working-dir ../demo --must-patch --patch-path fix.patch --trajectory-file trajectories/fix.json
+git -C ../demo diff
 ```
 
-### 高级选项
+| 检查项 | 这个例子中的行为 |
+| --- | --- |
+| 工作区 | 工具直接修改 `../demo` 中的文件。请检查实际差异和测试输出。 |
+| `--must-patch` | 模型发出 `task_done` 后，程序按路径规则滤掉测试相关改动。若剩余差异为空，模型会收到提示并继续尝试，直至达到步数上限。 |
+| `--patch-path` | 本机模式下写入 `../demo/fix.patch`，内容是完整的 `git diff`，包含已有的未暂存改动和测试改动。已暂存的变更和未跟踪的新文件不会出现在这份差异中。 |
+| `--trajectory-file` | 相对启动目录解析，写入 `Coder/trajectories/fix.json`。省略参数时自动生成 `trajectories/trajectory_YYYYMMDD_HHMMSS.json`。 |
+
+排查失败时，先看轨迹中的 `success` 和 `final_result`，再从 `agent_steps` 定位出错的步骤，用 `llm_interactions` 对照模型的输入和响应。轨迹可能包含源码、命令输出和敏感信息，分享前请先检查。`success` 只代表任务满足了 Agent 的结束条件，测试结果仍需单独核对。
+
+其他常用命令包括从文件读取任务、启动交互模式和查看参数说明。
 
 ```bash
-# 指定工作目录
-trae-cli run "Add tests for utils module" --working-dir /path/to/project
-
-# 保存执行轨迹
-trae-cli run "Debug authentication" --trajectory-file debug_session.json
-
-# 要求生成补丁
-trae-cli run "Update API endpoints" --must-patch
-
-# 使用自定义配置启动交互模式
-trae-cli interactive --provider openai --model gpt-4o --max-steps 30
+uv run --no-sync trae-cli run --file task.md --working-dir ../demo --max-steps 30
+uv run --no-sync trae-cli interactive
+uv run --no-sync trae-cli run --help
 ```
 
-## Docker 模式命令
-### 准备工作
-运行前请确认当前环境已配置好 Docker。
+## 一次任务如何执行
 
-### 命令示例
-```bash
-# 指定 Docker 镜像，在新建容器中运行任务
-trae-cli run "Add tests for utils module" --docker-image python:3.11
+| 阶段 | 代码入口 | 主要工作 |
+| --- | --- | --- |
+| 接收任务 | [cli.py](trae_agent/cli.py) · [config.py](trae_agent/utils/config.py) | Click 解析参数，加载配置，确定目标目录和终端界面。 |
+| 初始化 | [Agent.run](trae_agent/agent/agent.py) · [TraeAgent.new_task](trae_agent/agent/trae_agent.py) | 将系统提示、项目路径和问题描述组成初始消息，按配置发现 MCP 工具。 |
+| 请求模型 | [BaseAgent.execute_task](trae_agent/agent/base_agent.py) · [LLMClient](trae_agent/utils/llm_clients/llm_client.py) | 在步数上限内循环，将消息和工具定义交给对应的模型客户端。 |
+| 执行工具 | [ToolExecutor](trae_agent/tools/base.py) · [工具注册表](trae_agent/tools/__init__.py) | 按工具名分发调用，通过 `call_id` 关联请求与结果，将输出或错误交给模型处理。 |
+| 判定完成 | [TraeAgent](trae_agent/agent/trae_agent.py) · [TrajectoryRecorder](trae_agent/utils/trajectory_recorder.py) | 识别 `task_done`，按需检查 Git 差异，记录执行结果并按参数导出补丁。 |
 
-# 指定 Docker 镜像，在新建容器中挂载工作目录并运行任务
-trae-cli run "write a script to print helloworld" --docker-image python:3.12 --working-dir test_workdir/
+任务进入 `RUNNING` 后，通常会重复“模型请求 → 工具执行 → 结果回传”。通过完成检查后进入 `COMPLETED`。工具返回的错误可以由模型在下一轮处理，步骤抛出未处理异常或耗尽步数时，任务进入 `ERROR`。
 
-# 按 ID 连接已有容器（使用 --docker-container-id 时不能指定 --working-dir）
-trae-cli run "Update API endpoints" --docker-container-id 91998a56056c
+## 工具与运行环境
 
-# 指定 Dockerfile 的绝对路径以构建运行环境
-trae-cli run "Debug authentication" --dockerfile-path test_workspace/Dockerfile
+- **本机工具**　`bash` 执行命令，`str_replace_based_edit_tool` 读写文本，`json_edit_tool` 编辑 JSON。Windows 下 `bash` 工具实际使用 `cmd.exe`。可选的 [ckg](trae_agent/tools/ckg_tool.py) 使用 Tree-sitter 解析代码，用 SQLite 索引函数、类和方法。
+- **MCP 扩展**　在 `mcp_servers` 中配置服务的启动命令和参数，再将服务名加入顶层 `allow_mcp_servers`。[MCP 客户端](trae_agent/utils/mcp_client.py) 通过标准输入输出与外部进程通信。只启用可信服务。
+- **Docker 模式**　[DockerManager](trae_agent/agent/docker_manager.py) 管理容器、项目挂载和持久 Bash 会话。[DockerToolExecutor](trae_agent/tools/docker_tool_executor.py) 将命令执行、文本编辑和 JSON 编辑送入容器。模型客户端、MCP 服务和其余工具仍在宿主机运行。
 
-# 从指定路径加载本地 Docker 镜像文件（tar 归档）
-trae-cli run "Fix the bug in main.py" --docker-image-file test_workspace/trae_agent_custom.tar
-
-# 任务完成后删除 Docker 容器（默认保留）
-trae-cli run "Add tests for utils module" --docker-image python:3.11 --docker-keep false
-```
-
-### 交互模式命令
-
-进入交互模式后，可以直接输入任务描述来执行任务，也可以使用以下命令。
-
-- `status` 显示智能体信息。
-- `help` 显示可用命令。
-- `clear` 清屏。
-- `exit` 或 `quit` 结束会话。
-
-## 🛠️ 高级功能
-
-### 可用工具
-
-Trae Agent 提供用于软件工程任务的工具，包括文件编辑、Bash 命令执行、结构化思考和任务完成标记。有关各工具的用途和能力，请参阅[工具文档](docs/tools.md)。
-
-### 执行轨迹记录
-
-Trae Agent 会自动记录详细的执行轨迹，便于调试和分析。你可以使用默认文件路径，也可以自行指定。
+在 Linux 或 WSL 中准备好 Docker CLI、运行中的 Docker 服务和带 Bash 的镜像后，可从仓库根目录运行以下命令。
 
 ```bash
-# 自动生成轨迹文件
-trae-cli run "Debug the authentication module"
-# 保存到 trajectories/trajectory_YYYYMMDD_HHMMSS.json
-
-# 自定义轨迹文件
-trae-cli run "Optimize database queries" --trajectory-file optimization_debug.json
+uv run --no-sync trae-cli run "检查项目依赖并运行测试" --working-dir ../demo --docker-image python:3.12 --docker-keep false
 ```
 
-轨迹文件包含模型交互、智能体执行步骤、工具调用和运行元数据。更多细节请参阅[执行轨迹记录文档](docs/TRAJECTORY_RECORDING.md)。
+首次使用会调用 PyInstaller 打包编辑工具，构建过程会清理仓库根目录的 `dist/`。显式指定的工作目录以**读写方式**挂载到容器的 `/workspace`。`--docker-keep false` 会在任务结束时清理本次新建的容器，宿主机上的文件改动会保留。
 
-## 🔧 开发
+## 开发计划
 
-### 参与贡献
+- 在高风险工具调用前加入人工审批（HITL），允许用户查看参数后批准或拒绝执行。
+- 使用 SQLite 保存任务检查点，支持中断后恢复执行。当前 JSON 轨迹用于回看和排查问题，暂不支持从轨迹续跑。
 
-如需向上游项目提交改动，请阅读[贡献指南](https://github.com/bytedance/trae-agent/blob/main/CONTRIBUTING.md)。
+## 上游与许可
 
-### 常见问题排查
+原作 [Trae Agent](https://github.com/bytedance/trae-agent) 由字节跳动及其关联方开发并开源。Coder 的核心代码基于上游提交 [`e839e55`](https://github.com/bytedance/trae-agent/tree/e839e559ac61bdd0e057c375dd1dee391fee797d)。原始设计与实验结果见 Trae Research Team 等作者的[技术报告](https://arxiv.org/abs/2507.23370)。
 
-**导入模块失败**
-```bash
-PYTHONPATH=. trae-cli run "your task"
-```
+本仓库保留上游 [MIT 许可证](LICENSE) 及原始版权声明。
 
-**API 密钥有误**
-```bash
-# 检查 API 密钥
-echo $OPENAI_API_KEY
-trae-cli show-config
-```
+> Copyright 2025 ByteDance Ltd. and/or its affiliates
 
-**找不到命令**
-```bash
-uv run trae-cli run "your task"
-```
-
-**权限错误**
-```bash
-chmod +x /path/to/your/project
-```
-
-## 📄 许可证
-
-本项目采用 MIT 许可证，详情请参阅 [LICENSE](LICENSE)。
-
-## ✍️ 引用
-
-```bibtex
-@article{traeresearchteam2025traeagent,
-      title={Trae Agent: An LLM-based Agent for Software Engineering with Test-time Scaling},
-      author={Trae Research Team and Pengfei Gao and Zhao Tian and Xiangxin Meng and Xinchen Wang and Ruida Hu and Yuanan Xiao and Yizhou Liu and Zhao Zhang and Junjie Chen and Cuiyun Gao and Yun Lin and Yingfei Xiong and Chao Peng and Xia Liu},
-      year={2025},
-      eprint={2507.23370},
-      archivePrefix={arXiv},
-      primaryClass={cs.SE},
-      url={https://arxiv.org/abs/2507.23370},
-}
-```
-
-## 🙏 致谢
-
-感谢 Anthropic 开发 [anthropic-quickstart](https://github.com/anthropics/anthropic-quickstarts) 项目，为 Trae Agent 的工具生态提供了参考。
+部分工具保留了 Anthropic 的版权声明，详见 [bash_tool.py](trae_agent/tools/bash_tool.py) 和 [edit_tool.py](trae_agent/tools/edit_tool.py)。[测试补丁过滤函数](trae_agent/agent/trae_agent.py) 源自 [Aider SWE-bench](https://github.com/Aider-AI/aider-swe-bench/blob/6e98cd6c3b2cbcba12976d6ae1b07f847480cb74/tests.py#L45)，保留原作者的 Apache-2.0 许可声明。

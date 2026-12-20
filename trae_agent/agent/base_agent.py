@@ -329,9 +329,9 @@ class BaseAgent(ABC):
         step.tool_calls = tool_calls
         self._update_cli_console(step)
 
-        if self._model_config.parallel_tool_calls:
+        if self._model_config.parallel_tool_calls:# 并行执行工具调用
             tool_results = await self._tool_caller.parallel_tool_call(tool_calls)
-        else:
+        else:# 顺序执行工具调用
             tool_results = await self._tool_caller.sequential_tool_call(tool_calls)
         step.tool_results = tool_results
         self._update_cli_console(step)
@@ -349,5 +349,5 @@ class BaseAgent(ABC):
             self._update_cli_console(step)
 
             messages.append(LLMMessage(role="assistant", content=reflection))
-            #role:assistant,，目前看来更像是一个主力的角色，分析、总结并写进上下文
+
         return messages

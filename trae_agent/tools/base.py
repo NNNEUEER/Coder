@@ -41,7 +41,7 @@ class ToolResult:
     error: str | None = None
     id: str | None = None  # OpenAI-specific field
 
-
+# 工具调用参数
 ToolCallArguments = dict[str, str | int | float | dict[str, object] | list[object] | None]
 
 
@@ -49,8 +49,8 @@ ToolCallArguments = dict[str, str | int | float | dict[str, object] | list[objec
 class ToolCall:#应该是一个工具调用信息
     """Represents a parsed tool call."""
 
-    name: str
-    call_id: str
+    name: str# 工具名
+    call_id: str# 工具调用id
     arguments: ToolCallArguments = field(default_factory=dict)
     id: str | None = None
 
@@ -60,7 +60,7 @@ class ToolCall:#应该是一个工具调用信息
 
 
 @dataclass
-class ToolParameter:#这是调用工具所需要的参数？
+class ToolParameter:#调用工具所需要的参数
     """Tool parameter definition."""
 
     name: str
@@ -71,7 +71,7 @@ class ToolParameter:#这是调用工具所需要的参数？
     required: bool = True
 
 
-class Tool(ABC):
+class Tool(ABC):# 工具基类
     """Base class for all tools."""
 
     def __init__(self, model_provider: str | None = None):

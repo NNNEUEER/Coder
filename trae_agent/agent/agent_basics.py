@@ -67,7 +67,7 @@ class AgentStep:#类似节点，记录agent目前的状态
 
 
 @dataclass
-class AgentExecution:#个人认为类似于plan
+class AgentExecution:
     """
     **封装一次智能体任务的完整执行过程。**
     **包含原始任务、全部中间步骤、最终结果、执行元数据以及执行成功状态。**

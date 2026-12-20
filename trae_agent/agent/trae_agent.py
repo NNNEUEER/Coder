@@ -155,6 +155,7 @@ class TraeAgent(BaseAgent):
     @override
     async def execute_task(self) -> AgentExecution:
         """Execute the task and finalize trajectory recording."""
+        # 先执行父类的execute_task
         execution = await super().execute_task()
 
         # Finalize trajectory recording if recorder is available

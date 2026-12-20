@@ -13,16 +13,16 @@ class DockerManager:
     Supports both stateless (non-interactive) and stateful (interactive) modes.
     """
 
-    CONTAINER_TOOLS_PATH = "/agent_tools"
+    CONTAINER_TOOLS_PATH = "/agent_tools" #工具路径
 
     def __init__(
         self,
-        image: str | None,
-        container_id: str | None,
+        image: str | None,# 镜像
+        container_id: str | None,# 容器id
         dockerfile_path: str | None,
-        docker_image_file: str | None,
-        workspace_dir: str | None = None,
-        tools_dir: str | None = None,
+        docker_image_file: str | None,# 镜像文件
+        workspace_dir: str | None = None,# 宿主机项目目录
+        tools_dir: str | None = None,# 宿主机工具目录
         interactive: bool = False,
     ):
         if not image and not container_id and not dockerfile_path and not docker_image_file:
