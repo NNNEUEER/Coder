@@ -9,7 +9,7 @@ import os
 import subprocess
 from typing import override
 
-from trae_agent.agent.agent_basics import AgentError, AgentExecution
+from trae_agent.agent.agent_basics import AgentError, AgentExecution, AgentState
 from trae_agent.agent.base_agent import BaseAgent
 from trae_agent.prompt.agent_prompt import TRAE_AGENT_SYSTEM_PROMPT
 from trae_agent.tools import tools_registry
@@ -92,10 +92,10 @@ class TraeAgent(BaseAgent):
                         await mcp_client.cleanup(mcp_server_name)
                     continue
                 except asyncio.CancelledError:
-                    # If the task is cancelled, clean up and skip this server
+                    # Cancellation must pause the entire task.
                     with contextlib.suppress(Exception):
                         await mcp_client.cleanup(mcp_server_name)
-                    continue
+                    raise
         else:
             return
 
@@ -114,7 +114,7 @@ class TraeAgent(BaseAgent):
 
             # Get the model provider from the LLM client
             provider = self._model_config.model_provider.provider
-            self._tools: list[Tool] = [
+            self._tools[:] = [
                 tools_registry[tool_name](model_provider=provider) for tool_name in tool_names
             ]
         # self._tool_caller: ToolExecutor = ToolExecutor(self._tools)
@@ -130,12 +130,14 @@ class TraeAgent(BaseAgent):
 
         self.project_path = extra_args.get("project_path", "")
         if self.docker_config:
-            user_message += r"[Project root path]:\workspace\n\n"
+            user_message += "[Project root path]:\n/workspace\n\n"
         else:
             user_message += f"[Project root path]:\n{self.project_path}\n\n"
 
         if "issue" in extra_args:
             user_message += f"[Problem statement]: We're currently solving the following issue within our repository. Here's the issue text:\n{extra_args['issue']}\n"
+        self.must_patch = "false"
+        self.base_commit = self.patch_path = None
         optional_attrs_to_set = ["base_commit", "must_patch", "patch_path"]
         for attr in optional_attrs_to_set:
             if attr in extra_args:
@@ -164,7 +166,7 @@ class TraeAgent(BaseAgent):
                 success=execution.success, final_result=execution.final_result
             )
 
-        if self.patch_path is not None:
+        if self.patch_path is not None and execution.agent_state != AgentState.PAUSED:
             with open(self.patch_path, "w") as patch_f:
                 _ = patch_f.write(self.get_git_diff())
 
@@ -172,7 +174,13 @@ class TraeAgent(BaseAgent):
 
     def get_system_prompt(self) -> str:
         """Get the system prompt for TraeAgent."""
-        return TRAE_AGENT_SYSTEM_PROMPT
+        if self.docker_config:
+            return TRAE_AGENT_SYSTEM_PROMPT
+        return TRAE_AGENT_SYSTEM_PROMPT + (
+            "\nSimple literal bash inspections (pwd, ls, dir, cat, type, head, tail, "
+            "grep or rg on explicit files) use the project root, independent of shell "
+            "state or previous cd commands. Prefer these or editor view for reading files."
+        )
 
     @override
     def reflect_on_result(self, tool_results: list[ToolResult]) -> str | None:
@@ -252,8 +260,11 @@ class TraeAgent(BaseAgent):
     @override
     async def cleanup_mcp_clients(self) -> None:
         """Clean up all MCP clients to prevent async context leaks."""
-        for client in self.mcp_clients:
+        for client in reversed(self.mcp_clients):
             with contextlib.suppress(Exception):
                 # Use a generic server name for cleanup since we don't track which server each client is for
                 await client.cleanup("cleanup")
         self.mcp_clients.clear()
+        self._tools[:] = [t for t in self._tools if t not in self.mcp_tools]
+        self.mcp_tools.clear()
+        self._local_executor.refresh()

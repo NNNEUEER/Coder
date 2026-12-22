@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 from typing import Any
 
 from trae_agent.agent.docker_manager import DockerManager
@@ -58,6 +59,7 @@ class DockerToolExecutor:
         """Executes tool calls sequentially, routing to Docker if necessary."""
         results = []
         for tool_call in tool_calls:
+            self._original_executor.verify_approval(tool_call)
             if tool_call.name in self._docker_tools_set:
                 result = self._execute_in_docker(tool_call)
             else:
@@ -84,7 +86,7 @@ class DockerToolExecutor:
             processed_args: dict[str, Any] = {}
             for key, value in tool_call.arguments.items():
                 # Assuming that all parameters named 'path' are paths that need to be translated
-                if key == "path" and isinstance(value, str):
+                if key in ("path", "file_path") and isinstance(value, str):
                     translated_path = self._translate_path(value)
                     processed_args[key] = translated_path
                 else:
@@ -111,35 +113,33 @@ class DockerToolExecutor:
                         f"The 'command' argument for {tool_call.name} must be a string."
                     )
                 executable_path = f"{self._docker_manager.CONTAINER_TOOLS_PATH}/edit_tool"
-                cmd_parts = [executable_path, sub_command]
-
+                parts = [executable_path, sub_command]
                 for key, value in processed_args.items():
-                    if key == "command" or value is None:
-                        continue
-                    if isinstance(value, list):
-                        str_value = " ".join(map(str, value))
-                        cmd_parts.append(f"--{key} {str_value}")
-                    else:
-                        cmd_parts.append(f"--{key} '{str(value)}'")
-
-                command_to_run = " ".join(cmd_parts)
+                    if key != "command" and value is not None:
+                        if key == "view_range" and isinstance(value, list):
+                            parts.extend(["--view_range", *(str(int(n)) for n in value)])
+                        elif key in {"path", "file_text", "old_str", "new_str", "insert_line"}:
+                            parts.append(f"--{key}={value}")
+                        else:
+                            raise ValueError(f"Unsupported editor parameter: {key}")
+                command_to_run = shlex.join(parts)
             # --- Rule 3: Handling json_edit_tool ---
             elif tool_call.name == "json_edit_tool":
                 executable_path = f"{self._docker_manager.CONTAINER_TOOLS_PATH}/json_edit_tool"
-                cmd_parts = [executable_path]
+                parts = [executable_path]
                 for key, value in processed_args.items():
-                    if value is None:
-                        continue
-                    # --- Serialize the 'value' parameter into a JSON string ---
-                    if key == "value":
-                        json_string_value = json.dumps(value)
-                        cmd_parts.append(f"--{key} '{json_string_value}'")
-                    elif isinstance(value, list):
-                        # In theory, json edit_tool does not have a list parameter, but it should be kept as a precautionary measure
-                        cmd_parts.append(f"--{key} {' '.join(map(str, value))}")
-                    else:
-                        cmd_parts.append(f"--{key} '{str(value)}'")
-                command_to_run = " ".join(cmd_parts)
+                    if value is not None:
+                        if key not in {
+                            "operation",
+                            "file_path",
+                            "json_path",
+                            "value",
+                            "pretty_print",
+                        }:
+                            raise ValueError(f"Unsupported JSON parameter: {key}")
+                        arg = json.dumps(value) if key == "value" else str(value)
+                        parts.append(f"--{key}={arg}")
+                command_to_run = shlex.join(parts)
             else:
                 raise NotImplementedError(
                     f"The logic for Docker execution of tool '{tool_call.name}' is not implemented."

@@ -42,6 +42,24 @@ class DockerManager:
         self.shell = None
         self._is_managed = True
 
+    def reattach(self, container_id):
+        """Resume only the actual prior container. Never rebuild over unknown side effects."""
+        container = self.client.containers.get(container_id)
+        if container.status != "running":
+            raise RuntimeError(f"Start the previous container {container_id} before resuming")
+        self._resume_managed = not self.container_id
+        if self.workspace_dir and self._resume_managed:
+            mounts = container.attrs.get("Mounts", [])
+            if not any(
+                m.get("Destination") == self.container_workspace
+                and m.get("RW")
+                and os.path.realpath(m["Source"]) == os.path.realpath(self.workspace_dir)
+                for m in mounts
+            ):
+                raise RuntimeError("Docker workspace mount has changed")
+        self.container_id = container_id
+        self.dockerfile_path = self.docker_image_file = None
+
     def start(self):
         """Starts/attaches to the container, mounts the workspace, copies tools, and starts the shell."""
         try:
@@ -84,7 +102,7 @@ class DockerManager:
             if self.container_id:
                 print(f"Attaching to existing container: {self.container_id}...")
                 self.container = self.client.containers.get(self.container_id)
-                self._is_managed = False
+                self._is_managed = getattr(self, "_resume_managed", False)
                 print(f"Successfully attached to container {self.container.short_id}.")
             elif self.image:
                 print(f"Starting a new container from image: {self.image}...")
@@ -137,14 +155,14 @@ class DockerManager:
         # else:
         #     return self._execute_stateless(command)
 
-    def stop(self):
+    def stop(self, *, keep=False):
         """Stops the pexpect shell and cleans up the container if managed by this instance."""
         if self.shell and self.shell.isalive():
             print("Closing persistent shell...")
             self.shell.close(force=True)
             self.shell = None
 
-        if self.container and self._is_managed:
+        if self.container and self._is_managed and not keep:
             print(f"Stopping and removing managed container {self.container.short_id}...")
             try:
                 self.container.stop()
@@ -171,8 +189,16 @@ class DockerManager:
             f"Copying tools from '{self.tools_dir}' to container path '{self.CONTAINER_TOOLS_PATH}'..."
         )
         try:
-            cmd = f"docker cp '{os.path.abspath(self.tools_dir)}' '{self.container.id}:{self.CONTAINER_TOOLS_PATH}'"
-            subprocess.run(cmd, shell=True, check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "docker",
+                    "cp",
+                    os.path.abspath(self.tools_dir),
+                    f"{self.container.id}:{self.CONTAINER_TOOLS_PATH}",
+                ],
+                check=True,
+                capture_output=True,
+            )
             print("Tools copied successfully.")
         except subprocess.CalledProcessError as e:
             print(f"[red]Failed to copy tools to container: {e.stderr.decode()}[/red]")

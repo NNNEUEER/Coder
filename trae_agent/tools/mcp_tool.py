@@ -39,7 +39,7 @@ class MCPTool(Tool):
                     name=name,
                     type=prop["type"],
                     items=prop.get("items", None),
-                    description=prop["description"],
+                    description=prop.get("description", name),
                     required=name in required,
                 )
                 parameters.append(tool_para)
@@ -52,7 +52,7 @@ class MCPTool(Tool):
         try:
             output = await self.client.call_tool(self.get_name(), arguments)
             if output.isError:
-                return ToolExecResult(output=None, error=output.content[0].text)
+                return ToolExecResult(output=None, error=output.content[0].text, error_code=-1)
             else:
                 return ToolExecResult(output=output.content[0].text)
 

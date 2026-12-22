@@ -62,14 +62,19 @@ class Agent:
         extra_args: dict[str, str] | None = None,
         tool_names: list[str] | None = None,
     ):
+        # Preserve successful interactive history including the final task_done result.
+        # Failed or interrupted requests may have partially modified the native history.
+        previous = getattr(self.agent, "checkpoint", None)
         self.agent.new_task(task, extra_args, tool_names)
-
-        if self.agent.allow_mcp_servers:# MCP服务
-            if self.agent.cli_console:
-                self.agent.cli_console.print("Initialising MCP tools...")
-            await self.agent.initialise_mcp()
+        if previous and not self.agent.resume_id:
+            if previous.execution.success:
+                self.agent.initial_messages[:0] = previous.messages
+            else:
+                self.agent.llm_client.set_chat_history([])
 
         if self.agent.cli_console:
+            self.agent.cli_console.console_step_history.clear()
+            self.agent.cli_console.agent_execution = None
             task_details = {
                 "Task": task,
                 "Model Provider": self.agent_config.model.model_provider.provider,
@@ -88,13 +93,16 @@ class Agent:
         )
 
         try:
+            if cli_console_task:
+                await asyncio.sleep(0)
+                if hasattr(self.agent.cli_console, "wait_ready"):
+                    await self.agent.cli_console.wait_ready()
             execution = await self.agent.execute_task()
+            if cli_console_task:
+                await cli_console_task
+            return execution
         finally:
-            # Ensure MCP cleanup happens even if execution fails
-            with contextlib.suppress(Exception):
-                await self.agent.cleanup_mcp_clients()
-
-        if cli_console_task:
-            await cli_console_task
-
-        return execution
+            if cli_console_task and not cli_console_task.done():
+                cli_console_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cli_console_task

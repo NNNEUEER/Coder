@@ -5,9 +5,12 @@
 
 import asyncio
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TypeAlias, override
+
 #TypeAlias: 类型别名
 ParamSchemaValue: TypeAlias = str | list[str] | bool | dict[str, object]
 Property: TypeAlias = dict[str, ParamSchemaValue]
@@ -184,8 +187,10 @@ class Tool(ABC):# 工具基类
 class ToolExecutor:
     """Tool executor that manages tool execution."""
 
-    def __init__(self, tools: list[Tool]):
+    def __init__(self, tools: list[Tool], *, managed=False):
         self._tools = tools
+        self._managed = managed
+        self._approved_call = ContextVar("approved_tool_call", default=None)
         self._tool_map: dict[str, Tool] | None = None
 
     async def close_tools(self):
@@ -193,6 +198,24 @@ class ToolExecutor:
         tasks = [tool.close() for tool in self._tools if hasattr(tool, "close")]
         res = await asyncio.gather(*tasks)
         return res
+
+    @contextmanager
+    def approved(self, call: ToolCall, inspection=None):
+        # Context-local so concurrent reads cannot use one another's grant.
+        token = self._approved_call.set((call, inspection))
+        try:
+            yield
+        finally:
+            self._approved_call.reset(token)
+
+    def verify_approval(self, call: ToolCall):
+        grant = self._approved_call.get()
+        if self._managed and (grant is None or grant[0] is not call):
+            raise PermissionError("Agent tools must pass through the approval manager")
+        return grant[1] if grant and grant[0] is call else None
+
+    def refresh(self):
+        self._tool_map = None
 
     def _normalize_name(self, name: str) -> str:
         """Normalize tool name by making it lowercase and removing underscores."""
@@ -206,6 +229,7 @@ class ToolExecutor:
 
     async def execute_tool_call(self, tool_call: ToolCall) -> ToolResult:
         """Execute a tool call."""
+        inspection = self.verify_approval(tool_call)
         normalized_name = self._normalize_name(tool_call.name)
         if normalized_name not in self.tools:
             return ToolResult(
@@ -219,7 +243,9 @@ class ToolExecutor:
         tool = self.tools[normalized_name]
 
         try:
-            tool_exec_result = await tool.execute(tool_call.arguments)
+            tool_exec_result = (
+                inspection.execute() if inspection else await tool.execute(tool_call.arguments)
+            )
             return ToolResult(
                 name=tool_call.name,
                 success=tool_exec_result.error_code == 0,

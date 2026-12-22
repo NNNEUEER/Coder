@@ -203,10 +203,14 @@ Notes for using the `str_replace` command:
                     "The `view_range` parameter is not allowed when `path` points to a directory."
                 )
 
-            return_code, stdout, stderr = await run(rf"find {path} -maxdepth 2 -not -path '*/\.*'")
-            if not stderr:
-                stdout = f"Here's the files and directories up to 2 levels deep in {path}, excluding hidden items:\n{stdout}\n"
-            return ToolExecResult(error_code=return_code, output=stdout, error=stderr)
+            entries = [str(path)]
+            for child in path.iterdir():
+                if child.name.startswith("."):
+                    continue
+                entries.append(str(child))
+                if child.is_dir() and not child.is_symlink() and not child.is_junction():
+                    entries.extend(str(p) for p in child.iterdir() if not p.name.startswith("."))
+            return ToolExecResult(output=maybe_truncate("\n".join(entries)))
 
         file_content = self.read_file(path)
         init_line = 1

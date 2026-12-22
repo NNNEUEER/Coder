@@ -16,12 +16,11 @@ from openai.types.responses import (
     ResponseFunctionToolCallParam,
     ResponseInputParam,
 )
-from openai.types.responses.response_input_param import FunctionCallOutput
 
 from trae_agent.tools.base import Tool, ToolCall, ToolResult
 from trae_agent.utils.config import ModelConfig
 from trae_agent.utils.llm_clients.base_client import BaseLLMClient
-from trae_agent.utils.llm_clients.llm_basics import LLMMessage, LLMResponse
+from trae_agent.utils.llm_clients.llm_basics import LLMMessage, LLMResponse, LLMUsage
 from trae_agent.utils.llm_clients.retry_utils import retry_with
 
 
@@ -107,7 +106,7 @@ class OllamaClient(BaseLLMClient):
         )
         response = retry_decorator(model_config, tool_schemas)
 
-        content = ""
+        content = response.message.content or ""
         tool_calls: list[ToolCall] = []
 
         if response.message.tool_calls:
@@ -120,13 +119,17 @@ class OllamaClient(BaseLLMClient):
                         id=self._id_generator(),
                     )
                 )
-        else:
-            # consider response is not a tool call
-            content = str(response.message.content)
+
+        # The native Ollama chat endpoint expects assistant tool_calls followed by
+        # messages with role=tool, not Responses API function_call_output objects.
+        self.message_history.append(response.message.model_dump(mode="json", exclude_none=True))
 
         llm_response = LLMResponse(
             content=content,
-            usage=None,
+            usage=LLMUsage(
+                input_tokens=getattr(response, "prompt_eval_count", 0) or 0,
+                output_tokens=getattr(response, "eval_count", 0) or 0,
+            ),
             model=model_config.model,
             finish_reason=None,  # seems can't get finish reason will check docs soon
             tool_calls=tool_calls if len(tool_calls) > 0 else None,
@@ -175,7 +178,7 @@ class OllamaClient(BaseLLMClient):
             type="function_call",
         )
 
-    def parse_tool_call_result(self, tool_call_result: ToolResult) -> FunctionCallOutput:
+    def parse_tool_call_result(self, tool_call_result: ToolResult) -> dict:
         """Parse the tool call result from the LLM response."""
         result: str = ""
         if tool_call_result.result:
@@ -184,12 +187,7 @@ class OllamaClient(BaseLLMClient):
             result += tool_call_result.error
         result = result.strip()
 
-        return FunctionCallOutput(
-            call_id=tool_call_result.call_id,
-            id=tool_call_result.id,
-            output=result,
-            type="function_call_output",
-        )
+        return {"role": "tool", "tool_name": tool_call_result.name, "content": result}
 
     def _id_generator(self) -> str:
         """Generate a random ID string"""

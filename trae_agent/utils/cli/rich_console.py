@@ -11,8 +11,9 @@ from rich.panel import Panel
 from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
-from textual.containers import Container
+from textual.containers import Container, VerticalScroll
 from textual.reactive import reactive
+from textual.screen import ModalScreen
 from textual.suggester import SuggestFromList
 from textual.widgets import Footer, Header, Input, RichLog, Static
 
@@ -52,6 +53,47 @@ class TokenDisplay(Static):
             self.input_tokens = agent_execution.total_tokens.input_tokens
             self.output_tokens = agent_execution.total_tokens.output_tokens
             self.total_tokens = self.input_tokens + self.output_tokens
+
+
+class ApprovalScreen(ModalScreen):
+    """Keep approval input separate from chat and render untrusted parameters as text."""
+
+    BINDINGS = [("ctrl+q", "pause", "Pause"), ("ctrl+c", "pause", "Pause")]
+    DEFAULT_CSS = """
+    ApprovalScreen { background: $background 85%; padding: 1 2; }
+    ApprovalScreen VerticalScroll { height: 1fr; border: solid $warning; }
+    """
+
+    def __init__(self, detail):
+        super().__init__()
+        self.detail = detail
+        self.rejected = False
+
+    def compose(self):
+        with VerticalScroll():
+            yield Static(Text("Tool approval required\n" + self.detail))
+        yield Input(placeholder="Allow once? y / N (default) · Ctrl+Q pauses", id="decision")
+
+    def on_mount(self):
+        self.query_one("#decision", Input).focus()
+
+    def action_pause(self):
+        self.dismiss(None)
+
+    @on(Input.Submitted, "#decision")
+    def decide(self, event):
+        event.stop()
+        value = event.value.strip()
+        if self.rejected:
+            self.dismiss((False, value))
+        elif value.lower() in {"y", "yes"}:
+            self.dismiss((True, ""))
+        else:
+            self.rejected = True
+            event.input.value = ""
+            event.input.placeholder = (
+                "Reason or new instructions (optional). Press Enter to reject."
+            )
 
 
 class RichConsoleApp(App[None]):
@@ -106,6 +148,7 @@ class RichConsoleApp(App[None]):
     def on_mount(self) -> None:
         """Called when the app is mounted."""
         self.title = "Trae Agent CLI"
+        self.console_impl.ready.set()
 
         self.execution_log = self.query_one("#execution_log", RichLog)
         self.token_display = self.query_one("#token_display", TokenDisplay)
@@ -152,7 +195,7 @@ class RichConsoleApp(App[None]):
         self.is_running_task = True
 
         # Start task execution
-        _ = asyncio.create_task(self._execute_task(task))
+        self.console_impl.worker = asyncio.create_task(self._execute_task(task))
 
     async def _execute_task(self, task: str):
         """Execute a task using the agent."""
@@ -179,10 +222,12 @@ class RichConsoleApp(App[None]):
                 _ = self.execution_log.write(f"[blue]Executing task: {task}[/blue]")
 
             # Execute the task
-            _ = await self.console_impl.agent.run(task, task_args)
+            result = await self.console_impl.agent.run(task, task_args)
 
             if self.execution_log:
-                _ = self.execution_log.write("[green]Task completed successfully![/green]")
+                self.execution_log.write(Text(f"Task {result.task_id}: {result.agent_state.value}"))
+                if result.agent_state.value == "paused":
+                    self.execution_log.write(Text(result.final_result))
 
         except Exception as e:
             if self.execution_log:
@@ -257,6 +302,9 @@ class RichConsoleApp(App[None]):
     async def action_quit(self) -> None:
         """Quit the application."""
         self.console_impl.should_exit = True
+        worker = self.console_impl.worker
+        if worker and not worker.done():
+            worker.cancel()
         _ = self.exit()
 
 
@@ -272,6 +320,9 @@ class RichCLIConsole(CLIConsole):
         self.should_exit: bool = False
         self.initial_task: str | None = None
         self._is_running: bool = False
+        self.ready = asyncio.Event()
+        self.approval = None
+        self.worker = None
 
         # Agent context for interactive mode
         self.agent = None
@@ -296,6 +347,41 @@ class RichCLIConsole(CLIConsole):
             await self.app.run_async()
         finally:
             self._is_running = False
+            self.ready.set()
+            if self.approval and not self.approval.done():
+                self.approval.set_exception(EOFError("Approval cancelled"))
+            if self.mode == ConsoleMode.INTERACTIVE and self.worker and not self.worker.done():
+                self.worker.cancel()
+                await asyncio.gather(self.worker, return_exceptions=True)
+
+    async def wait_ready(self):
+        await self.ready.wait()
+        if not self._is_running:
+            raise EOFError("Terminal closed")
+        if self.mode == ConsoleMode.RUN:
+            self.worker = asyncio.current_task()
+
+    async def request_approval(self, detail):
+        await self.ready.wait()
+        if not self.app or not self._is_running or self.should_exit:
+            raise EOFError("Terminal closed")
+        self.approval = asyncio.get_running_loop().create_future()
+
+        def resolve(result):
+            if not self.approval.done():
+                self.approval.set_result(result)
+
+        # The agent and Textual run in different asyncio tasks in one-shot mode.
+        # Construct and mount the screen inside the app's own message-pump context.
+        def show():
+            self.app.push_screen(ApprovalScreen(detail), callback=resolve)
+
+        if not self.app.call_later(show):
+            raise EOFError("Terminal closed")
+        decision = await self.approval
+        if decision is None:
+            raise EOFError("Approval paused")
+        return decision
 
     @override
     def update_status(
@@ -318,6 +404,12 @@ class RichCLIConsole(CLIConsole):
             self.agent_execution = agent_execution
             if self.app and self.app.token_display:
                 self.app.token_display.update_tokens(agent_execution)
+            if (
+                self.mode == ConsoleMode.RUN
+                and self.app
+                and agent_execution.agent_state.value in ("completed", "error", "paused")
+            ):
+                self.app.call_after_refresh(self.app.exit)
 
     @override
     def print_task_details(self, details: dict[str, str]):

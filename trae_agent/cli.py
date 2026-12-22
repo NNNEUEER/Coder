@@ -4,6 +4,7 @@
 """Command Line Interface for Trae Agent."""
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from trae_agent.agent import Agent
+from trae_agent.checkpoint.store import Store
 from trae_agent.utils.cli import CLIConsole, ConsoleFactory, ConsoleMode, ConsoleType
 from trae_agent.utils.config import Config, TraeAgentConfig
 
@@ -120,7 +122,118 @@ def build_with_pyinstaller():
 @click.version_option(version="0.1.0")
 def cli():
     """Trae Agent - LLM-based agent for software engineering tasks."""
-    pass
+    try:
+        if "CODER_STATE_DIR" in os.environ:
+            os.environ["CODER_STATE_DIR"] = str(Path(os.environ["CODER_STATE_DIR"]).resolve())
+        store = Store()
+        click.get_current_context().obj = (store, store.sync(startup=True))
+    except Exception as exc:
+        raise click.ClickException(f"Cannot reconcile local task state: {exc}") from exc
+
+
+@cli.command("tasks")
+@click.pass_obj
+def tasks_command(state):
+    """List unfinished tasks, most recently updated first."""
+    store, records = state
+    if not records:
+        click.echo("No unfinished tasks.")
+    for row in records:
+        active = " (active)" if store.active(row["task_id"]) else ""
+        click.echo(
+            f"{row['task_id']}  {row['status']}{active}  step {row['step']} "
+            f"{row['phase']}  {row['workspace']}  {row['task']!r}"
+        )
+
+
+@cli.command()
+@click.argument("task_id")
+@click.option("--yes", "-y", is_flag=True, help="Skip deletion confirmation.")
+@click.pass_obj
+def abandon(state, task_id, yes):
+    """Permanently discard a local unfinished task."""
+    if yes or click.confirm(f"Delete {task_id} and its checkpoints?", default=False):
+        try:
+            state[0].abandon(task_id)
+        except Exception as exc:
+            raise click.ClickException(str(exc)) from exc
+        click.echo(f"Abandoned {task_id}")
+
+
+@cli.command()
+@click.argument("task_id")
+@click.option("--config-file", type=click.Path(exists=True))
+@click.option("--max-steps", type=click.IntRange(min=1))
+@click.option("--console-type", type=click.Choice(["simple", "rich"]))
+def resume(task_id, config_file, max_steps, console_type):
+    """Resume an unfinished task without replaying completed tools."""
+    _resume(task_id, config_file, max_steps, console_type)
+
+
+def _resume(task_id, config_file=None, max_steps=None, console_type=None):
+    try:
+        row = Store().get(task_id)
+        cfg = json.loads(row["config"])
+        if not Path(row["workspace"]).is_dir():
+            raise ValueError("Original workspace is missing")
+        docker = cfg["docker"]
+        click.echo(
+            "Restoring task " + task_id + ". Bash sessions, environment changes and tool "
+            "memory are not restored. Verify side effects before approving any retry."
+        )
+        if docker:
+            click.echo("Docker recovery requires the original running container and workspace.")
+        if cfg["allow_mcp_servers"]:
+            click.echo("MCP servers will reconnect using the current configuration.")
+        run.callback(
+            task=row["task"],
+            file_path=None,
+            patch_path=cfg["patch_path"],
+            working_dir=row["workspace"],
+            config_file=config_file or cfg["config_file"] or "trae_config.yaml",
+            max_steps=max_steps or cfg["max_steps"],
+            model=cfg["model"]["model"],
+            must_patch=cfg["must_patch"] == "true",
+            console_type=console_type or cfg["console_type"],
+            docker_image=docker.get("image"),
+            docker_container_id=docker.get("container_id"),
+            docker_image_file=docker.get("docker_image_file"),
+            dockerfile_path=docker.get("dockerfile_path"),
+            docker_keep=cfg["docker_keep"],
+            resume_id=task_id,
+        )
+    except Exception as exc:
+        raise click.ClickException(f"Cannot restore {task_id}: {exc}") from exc
+
+
+def _offer_resume():
+    ctx = click.get_current_context(silent=True)
+    if not ctx or not ctx.obj:
+        return False
+    store, records = ctx.obj
+    for row in records:
+        key = row["task_id"]
+        if store.active(key):
+            continue
+        click.echo(f"Unfinished {key}  {row['workspace']}  {row['task']!r}")
+        try:
+            answer = (
+                input("Resume instead of the new task? [y] resume / [n] discard / Enter keep: ")
+                .strip()
+                .lower()
+            )
+        except EOFError:
+            return False
+        if answer in {"y", "yes"}:
+            _resume(key)
+            return True
+        if answer in {"n", "no"}:
+            try:
+                store.abandon(key, row["updated_at"])
+            except Exception as exc:
+                raise click.ClickException(str(exc)) from exc
+            return False
+    return False
 
 
 @cli.command()
@@ -210,6 +323,7 @@ def run(
     dockerfile_path: str | None = None,
     docker_image_file: str | None = None,
     docker_keep: bool = True,
+    resume_id: str | None = None,
 ):
     """
     Run is the main function of trae. it runs a task using Trae Agent.
@@ -222,6 +336,8 @@ def run(
         None (it is expected to be ended after calling the run function)
     """
 
+    if not resume_id and _offer_resume():
+        return
     docker_config: dict[str, str | None] | None = None
     if (
         sum(
@@ -260,7 +376,7 @@ def run(
     # --- ADDED END ---
 
     # Apply backward compatibility for config file
-    config_file = resolve_config_file(config_file)
+    config_file = os.path.abspath(resolve_config_file(config_file))
 
     if docker_config:
         check_msg = check_docker()
@@ -270,6 +386,8 @@ def run(
             print(f"Docker is configured incorrectly. {check_msg['error']}")
             sys.exit(1)
         if not (os.path.exists("trae_agent/dist") and os.path.exists("trae_agent/dist/_internal")):
+            if resume_id:
+                raise click.ClickException("Rebuild missing Docker tools before recovery")
             print("Building tools of Docker mode for the first use, waiting for a few seconds...")
             build_with_pyinstaller()
             print("Building finished.")
@@ -291,15 +409,34 @@ def run(
         )
         sys.exit(1)
 
-    config = Config.create(
-        config_file=config_file,
-    ).resolve_config_values(
+    config = Config.create(config_file=config_file)
+    if resume_id:
+        saved = json.loads(Store().get(resume_id)["config"])
+        if not config.trae_agent:
+            raise ValueError("Missing trae_agent configuration")
+        if saved["provider"] != config.trae_agent.model.model_provider.provider:
+            provider = saved["provider"]
+        for field, value in saved["model"].items():
+            if (
+                field not in {"model_provider"}
+                and field in config.trae_agent.model.__dataclass_fields__
+            ):
+                setattr(config.trae_agent.model, field, value)
+    config.resolve_config_values(
         provider=provider,
         model=model,
         model_base_url=model_base_url,
         api_key=api_key,
         max_steps=max_steps,
     )
+    if resume_id:
+        p = config.trae_agent.model.model_provider
+        if not p.api_key and p.provider != "ollama":
+            raise ValueError("Reload API credentials through the configuration or environment")
+        if any(t not in config.trae_agent.tools for t in saved["tools"]):
+            raise ValueError("Some required tools are no longer configured")
+        if Path(working_dir).resolve() != Path(working_dir) or not Path(working_dir).is_dir():
+            raise ValueError("Workspace changed")
 
     if not agent_type:
         console.print("[red]Error: agent_type is required.[/red]")
@@ -325,7 +462,9 @@ def run(
     # agent = Agent(agent_type, config, trajectory_file, cli_console)
 
     if docker_config is not None:
-        docker_config["workspace_dir"] = working_dir  # now type-safe
+        docker_config["workspace_dir"] = os.path.abspath(working_dir) if working_dir else None
+        if resume_id:
+            docker_config["workspace_dir"] = saved["docker"].get("workspace_dir")
 
     # Change working directory if specified
     if working_dir:
@@ -358,6 +497,10 @@ def run(
         docker_keep=docker_keep,
     )
 
+    agent.agent.config_file = config_file
+    agent.agent.console_type = selected_console_type.value
+    agent.agent.resume_id = resume_id
+    previous_dir = os.getcwd()
     if not docker_config:
         try:
             os.chdir(working_dir)
@@ -379,11 +522,15 @@ def run(
             cli_console.set_agent_context(agent, config.trae_agent, config_file, trajectory_file)
 
         # Agent will handle starting the appropriate console
-        _ = asyncio.run(agent.run(task, task_args))
+        if resume_id and saved["base_commit"]:
+            task_args["base_commit"] = saved["base_commit"]
+        result = asyncio.run(agent.run(task, task_args))
+        if selected_console_type == ConsoleType.RICH and result.agent_state.value == "paused":
+            console.print(Text(result.final_result, style="yellow"))
 
         console.print(f"\n[green]Trajectory saved to: {agent.trajectory_file}[/green]")
 
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
         console.print("\n[yellow]Task execution interrupted by user[/yellow]")
         console.print(f"[blue]Partial trajectory saved to: {agent.trajectory_file}[/blue]")
         sys.exit(1)
@@ -409,6 +556,8 @@ def run(
             console.print(traceback.format_exc())
         console.print(f"[blue]Trajectory saved to: {agent.trajectory_file}[/blue]")
         sys.exit(1)
+    finally:
+        os.chdir(previous_dir)
 
 
 @cli.command()
@@ -453,8 +602,10 @@ def interactive(
     Args:
         console_type: Type of console to use for the interactive session
     """
+    if _offer_resume():
+        return
     # Apply backward compatibility for config file
-    config_file = resolve_config_file(config_file)
+    config_file = os.path.abspath(resolve_config_file(config_file))
 
     config = Config.create(
         config_file=config_file,
@@ -493,6 +644,9 @@ def interactive(
 
     # Create agent
     agent = Agent(agent_type, config, trajectory_file, cli_console)
+
+    agent.agent.config_file = config_file
+    agent.agent.console_type = selected_console_type.value
 
     # Get the actual trajectory file path (in case it was auto-generated)
     trajectory_file = agent.trajectory_file
@@ -543,7 +697,7 @@ async def _run_simple_interactive_loop(
                 )
                 continue
 
-            working_dir = cli_console.get_working_dir_input()
+            working_dir = os.path.abspath(cli_console.get_working_dir_input() or os.getcwd())
 
             if task.lower() == "status":
                 console.print(
@@ -575,13 +729,12 @@ async def _run_simple_interactive_loop(
             # Execute the task
             console.print(f"\n[blue]Executing task: {task}[/blue]")
 
-            # Start console and execute task
-            console_task = asyncio.create_task(cli_console.start())
-            execution_task = asyncio.create_task(agent.run(task, task_args))
-
-            # Wait for execution to complete
-            _ = await execution_task
-            _ = await console_task
+            previous_dir = os.getcwd()
+            try:
+                os.chdir(working_dir)
+                await agent.run(task, task_args)
+            finally:
+                os.chdir(previous_dir)
 
             console.print(f"\n[green]Trajectory saved to: {trajectory_file}[/green]")
 
@@ -633,7 +786,7 @@ def show_config(
 ):
     """Show current configuration settings."""
     # Apply backward compatibility for config file
-    config_file = resolve_config_file(config_file)
+    config_file = os.path.abspath(resolve_config_file(config_file))
 
     config_path = Path(config_file)
     if not config_path.exists():

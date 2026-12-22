@@ -122,17 +122,20 @@ class OpenAIClient(BaseLLMClient):
                 if output_block.id:
                     tool_call_param["id"] = output_block.id
                 self.message_history.append(tool_call_param)
+            elif output_block.type == "reasoning":
+                self.message_history.append(output_block.model_dump(mode="json", exclude_none=True))
             elif output_block.type == "message":
-                content = "".join(
+                text = "".join(
                     content_block.text
                     for content_block in output_block.content
                     if content_block.type == "output_text"
                 )
 
-        if content != "":
-            self.message_history.append(
-                EasyInputMessageParam(content=content, role="assistant", type="message")
-            )
+                if text:
+                    content += text
+                    self.message_history.append(
+                        EasyInputMessageParam(content=text, role="assistant", type="message")
+                    )
 
         usage = None
         if response.usage:

@@ -113,7 +113,8 @@ class GoogleClient(BaseLLMClient):
                     elif part.function_call:
                         tool_calls.append(
                             ToolCall(
-                                call_id=str(uuid.uuid4()),
+                                call_id=part.function_call.id or str(uuid.uuid4()),
+                                id=part.function_call.id,
                                 name=part.function_call.name or "tool",
                                 arguments=dict(part.function_call.args)
                                 if part.function_call.args
@@ -226,4 +227,7 @@ class GoogleClient(BaseLLMClient):
             raise AttributeError(
                 "ToolResult must have a 'name' attribute matching the function that was called."
             )
-        return types.Part.from_function_response(name=tool_result.name, response=result_content)
+        part = types.Part.from_function_response(name=tool_result.name, response=result_content)
+        if tool_result.id:
+            part.function_response.id = tool_result.id
+        return part

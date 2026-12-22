@@ -1,0 +1,1 @@
+['.git', '.gitignore', '.python-version', '.venv', 'docs', 'LICENSE', 'listdir.txt', 'probe_echo.txt', 'pyproject.toml', 'README.md', 'trae_agent', 'trae_config.json.example', 'trae_config.yaml', 'trae_config.yaml.example', 'trajectories', 'uv.lock']

@@ -72,9 +72,8 @@ class SimpleCLIConsole(CLIConsole):
     @override
     async def start(self):
         """Start the console - wait for completion and then print summary."""
-        while self.agent_execution is None or (
-            self.agent_execution.agent_state != AgentState.COMPLETED
-            and self.agent_execution.agent_state != AgentState.ERROR
+        while self.agent_execution is None or self.agent_execution.agent_state not in (
+            AgentState.COMPLETED, AgentState.ERROR, AgentState.PAUSED
         ):
             await asyncio.sleep(1)
 
@@ -139,7 +138,10 @@ class SimpleCLIConsole(CLIConsole):
             if len(self.agent_execution.task) > 50
             else self.agent_execution.task,
         )
-        table.add_row("Success", "✅ Yes" if self.agent_execution.success else "❌ No")
+        if self.agent_execution.agent_state == AgentState.PAUSED:
+            table.add_row("Status", "Paused")
+        else:
+            table.add_row("Success", "✅ Yes" if self.agent_execution.success else "❌ No")
         table.add_row("Steps", str(len(self.agent_execution.steps)))
         table.add_row("Execution Time", f"{self.agent_execution.execution_time:.2f}s")
 

@@ -3,6 +3,7 @@
 
 """Base Agent class for LLM-based agents."""
 
+import asyncio
 import contextlib
 import os
 from abc import ABC, abstractmethod
@@ -35,6 +36,10 @@ class BaseAgent(ABC):
             agent_config: 配置对象，包含模型参数及其他各项设置。
             docker_config: 用于 Docker 环境运行的配置.
         """
+        self.agent_config = agent_config
+        self.resume_id = None
+        self.config_file = None
+        self.console_type = "simple"
         self._llm_client = LLMClient(agent_config.model)
         self._model_config = agent_config.model
         self._max_steps = agent_config.max_steps
@@ -46,7 +51,8 @@ class BaseAgent(ABC):
         ]#感觉这像是实现了工具的注册机制，在列表里面装的是类，然后调用他们的构造函数初始化工具对象
         self.docker_keep = docker_keep
         self.docker_manager: DockerManager | None = None
-        original_tool_executor = ToolExecutor(self._tools)#把工具列表传入工具执行器
+        original_tool_executor = ToolExecutor(self._tools, managed=True)#把工具列表传入工具执行器
+        self._local_executor = original_tool_executor
         if docker_config:
             project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             # tools_dir = os.path.join(project_root, 'tools')
@@ -145,58 +151,82 @@ class BaseAgent(ABC):
         """Create a new task."""
         pass
 
-    async def execute_task(self) -> AgentExecution:#应该是不断更新AgentExecution实例化的对象，丰富执行过程
+    async def execute_task(
+        self,
+    ) -> AgentExecution:  # 应该是不断更新AgentExecution实例化的对象，丰富执行过程
         """Execute a task using the agent."""
-        import time
+        from trae_agent.checkpoint.session import Checkpoint
+        from trae_agent.tools.approval import ApprovalManager
 
-        if self.docker_manager:
-            self.docker_manager.start()
-
-        start_time = time.time()
-        execution = AgentExecution(task=self._task, steps=[])
-        step: AgentStep | None = None#声明变量 step，它可以是一个 AgentStep 对象，也可以是 None，并且初始值设为 None。
-
-        try:
-            messages = self._initial_messages#获取初始消息
-            step_number = 1
-            execution.agent_state = AgentState.RUNNING
-
-            while step_number <= self._max_steps:
-                step = AgentStep(step_number=step_number, state=AgentStepState.THINKING)# 初始化本次任务执行状态
+        with Checkpoint.open(self) as cp:
+            self.checkpoint = cp
+            cp.execution.task_id = cp.id
+            if self.cli_console:
+                self.cli_console.print(f"Task ID: {cp.id}")
+            try:
+                if self.allow_mcp_servers:
+                    await self.initialise_mcp()
+                self._local_executor.refresh()
+                if self.docker_manager:
+                    if cp.container:
+                        self.docker_manager.reattach(cp.container)
+                    self.docker_manager.start()
+                cp.ready()
+                self.approvals = ApprovalManager(cp, self._tool_caller)
+                return await self._execute_steps(cp)
+            finally:
+                self.resume_id = None
                 try:
-                    messages = await self._run_llm_step(step, messages, execution)#当前步骤，上下文信息？？？本次任务全部执行信息
-                    await self._finalize_step(# 记录当前步骤
+                    await self._close_tools()
+                finally:
+                    with contextlib.suppress(Exception):
+                        await self.cleanup_mcp_clients()
+                    if self.docker_manager:
+                        self.docker_manager.stop(keep=self.docker_keep or not cp.execution.success)
+
+    async def _execute_steps(self, cp):
+        execution = cp.execution
+        step = cp.current
+        messages = cp.messages
+        step_number = cp.number
+        execution.agent_state = AgentState.RUNNING
+        try:
+            while step_number <= self._max_steps:
+                step = cp.current or AgentStep(
+                    step_number=step_number, state=AgentStepState.THINKING
+                )
+                cp.current = None  # 初始化本次任务执行状态
+                try:
+                    messages = await self._run_llm_step(
+                        step, messages, execution
+                    )  # 当前步骤，上下文信息？？？本次任务全部执行信息
+                    await self._finalize_step(  # 记录当前步骤
                         step, messages, execution
                     )  # record trajectory for this step and update the CLI console
-                    if execution.agent_state == AgentState.COMPLETED:
+                    if execution.agent_state in (AgentState.COMPLETED, AgentState.PAUSED):
                         break
                     step_number += 1
+                except EOFError:
+                    raise
                 except Exception as error:
                     execution.agent_state = AgentState.ERROR
-                    step.state = AgentStepState.ERROR#执行错误也要写进执行进度
+                    execution.final_result = str(error)
+                    step.state = AgentStepState.ERROR
                     step.error = str(error)
-                    await self._finalize_step(step, messages, execution)
-                    break
+                    self._record_handler(step, messages)
+                    self._update_cli_console(step, execution)
+                    raise
             if step_number > self._max_steps and not execution.success:
                 execution.final_result = "Task execution exceeded maximum steps without completion."
                 execution.agent_state = AgentState.ERROR
-
-        except Exception as e:
-            execution.final_result = f"Agent execution failed: {str(e)}"
-
-        finally:
-            if self.docker_manager and not self.docker_keep:
-                self.docker_manager.stop()
-
-        # Ensure tool resources are released whether an exception occurs or not.
-        await self._close_tools()# 之后都是任务残余状态的清理和终端页面的更新
-
-        execution.execution_time = time.time() - start_time
-
-        # Clean up any MCP clients
-        with contextlib.suppress(Exception):
-            await self.cleanup_mcp_clients()
-
+                cp.interrupt(execution.final_result)
+        except (KeyboardInterrupt, EOFError, asyncio.CancelledError):
+            if execution.agent_state != AgentState.WAITING_APPROVAL:
+                execution.agent_state = AgentState.PAUSED
+                if step:
+                    step.state = AgentStepState.PAUSED
+            raise
+        execution.execution_time = cp.elapsed
         self._update_cli_console(step, execution)
         return execution
 
@@ -207,42 +237,45 @@ class BaseAgent(ABC):
             res = await self._tool_caller.close_tools()
             return res
 
-    async def _run_llm_step(#总而言之，这更像是一次任务循环
+    async def _run_llm_step(  # 总而言之，这更像是一次任务循环
         self, step: "AgentStep", messages: list["LLMMessage"], execution: "AgentExecution"
-    ) -> list["LLMMessage"]:#类名套双引号，表示避免立即查找 B
-        # Display thinking state
-        step.state = AgentStepState.THINKING#切换为思考状态
-        self._update_cli_console(step, execution)#这是在更新终端状态
-        # Get LLM response
-        llm_response = self._llm_client.chat(messages, self._model_config, self._tools)
-        step.llm_response = llm_response#得到了模型响应，应该是pydantic类
-
-        # Display step with LLM response
+    ) -> list["LLMMessage"]:  # 类名套双引号，表示避免立即查找 B
+        if step.llm_response is None:
+            step.state = AgentStepState.THINKING
+            self._update_cli_console(step, execution)
+            llm_response = self._llm_client.chat(messages, self._model_config, self._tools)
+            step.llm_response = llm_response
+            step.llm_usage = llm_response.usage
+            step.tool_calls = llm_response.tool_calls
+            self._update_llm_usage(llm_response, execution)
+            self.checkpoint.received(step)
+        else:
+            llm_response = step.llm_response
         self._update_cli_console(step, execution)
 
-        # Update token usage
-        self._update_llm_usage(llm_response, execution)#更新LLM的token使用情况，可能是从响应JSON中获取的？
-
-        if self.llm_indicates_task_completed(llm_response):#如果大语言模型提示任务完成。。。
+        replies = await self._tool_call_handler(llm_response.tool_calls, step)
+        if self.llm_indicates_task_completed(llm_response):
+            # Mixed batches still owe every tool its reply before a new completion decision.
+            if len(llm_response.tool_calls or []) > 1 or any(
+                not result.success for result in step.tool_results or []
+            ):
+                return replies
             if self._is_task_completed(llm_response):
                 execution.agent_state = AgentState.COMPLETED
                 execution.final_result = llm_response.content
                 execution.success = True
-                return messages
             else:
-                execution.agent_state = AgentState.RUNNING#运行中，应该类似于ReAct架构，部分完成
-                return [LLMMessage(role="user", content=self.task_incomplete_message())]
-        else:
-            tool_calls = llm_response.tool_calls
-            return await self._tool_call_handler(tool_calls, step)#处理工具调用信息
+                replies.append(LLMMessage(role="user", content=self.task_incomplete_message()))
+        return replies
 
-    async def _finalize_step(# 这是在处理一次test的结果？
+    async def _finalize_step(  # 这是在处理一次test的结果？
         self, step: "AgentStep", messages: list["LLMMessage"], execution: "AgentExecution"
     ) -> None:
         step.state = AgentStepState.COMPLETED
+        self.checkpoint.finish_step(step, messages)
         self._record_handler(step, messages)
-        self._update_cli_console(step, execution)# 更新终端界面
-        execution.steps.append(step)# 追加当前这一轮 AgentStep 的执行记录
+        self._update_cli_console(step, execution)  # 更新终端界面
+        execution.steps.append(step)  # 追加当前这一轮 AgentStep 的执行记录
 
     def reflect_on_result(self, tool_results: list[ToolResult]) -> str | None:
         """对工具执行结果进行复盘。可重写自定义反思逻辑。"""
@@ -329,16 +362,29 @@ class BaseAgent(ABC):
         step.tool_calls = tool_calls
         self._update_cli_console(step)
 
-        if self._model_config.parallel_tool_calls:# 并行执行工具调用
-            tool_results = await self._tool_caller.parallel_tool_call(tool_calls)
-        else:# 顺序执行工具调用
-            tool_results = await self._tool_caller.sequential_tool_call(tool_calls)
+        tool_results, instruction = await self.approvals.dispatch(
+            step, self._model_config.parallel_tool_calls
+        )
         step.tool_results = tool_results
         self._update_cli_console(step)
         for tool_result in tool_results:
             # Add tool result to conversation
             message = LLMMessage(role="user", tool_result=tool_result)
             messages.append(message)
+
+        if instruction:
+            messages.append(LLMMessage(role="user", content=instruction))
+        detector = self.approvals.detector
+        if detector.notice:
+            step.reflection = detector.notice
+            messages.append(LLMMessage(role="user", content=detector.notice))
+            if detector.paused:
+                execution = self.checkpoint.execution
+                execution.agent_state = AgentState.PAUSED
+                execution.final_result = (
+                    f"{detector.notice} Resume with trae-cli resume {self.checkpoint.id}."
+                )
+            return messages
 
         reflection = self.reflect_on_result(tool_results)
         if reflection:

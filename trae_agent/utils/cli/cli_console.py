@@ -35,6 +35,9 @@ AGENT_STATE_INFO = {
     AgentStepState.CALLING_TOOL: ("yellow", "🔧"),
     AgentStepState.REFLECTING: ("magenta", "💭"),
     AgentStepState.COMPLETED: ("green", "✅"),
+    AgentStepState.WAITING_APPROVAL: ("yellow", "⏸"),
+    AgentStepState.PAUSED: ("yellow", "⏸"),
+    AgentStepState.RESTORING: ("blue", "↻"),
     AgentStepState.ERROR: ("red", "❌"),
 }
 
@@ -64,6 +67,24 @@ class CLIConsole(ABC):
         self.set_lakeview(lakeview_config)
         self.console_step_history: dict[int, ConsoleStep] = {}
         self.agent_execution: AgentExecution | None = None
+
+    async def request_approval(self, detail: str) -> tuple[bool, str]:
+        """Plain terminal prompt. No input or interruption must not mean approval."""
+        import signal
+        import threading
+
+        # asyncio.run normally defers SIGINT until the next await. Break blocking input now.
+        main = threading.current_thread() is threading.main_thread()
+        if main:
+            previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        try:
+            print("\nTool approval required\n" + detail)
+            if input("Allow this call once? [y/N] ").strip().lower() in {"y", "yes"}:
+                return True, ""
+            return False, input("Reason or new instructions (optional): ").strip()
+        finally:
+            if main:
+                signal.signal(signal.SIGINT, previous)
 
     @abstractmethod
     async def start(self):
@@ -155,7 +176,7 @@ def generate_agent_step_table(agent_step: AgentStep) -> Table:
             tool_result_str = ""
             for tool_result in agent_step.tool_results or []:
                 if tool_result.call_id == tool_call.call_id:
-                    tool_result_str = tool_result.result or ""
+                    tool_result_str = tool_result.error or tool_result.result or ""
                     break
             tool_call_table.add_row(f"{tool_call.arguments}", f"{tool_result_str}")
             table.add_row(tool_call.name, tool_call_table)

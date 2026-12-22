@@ -11,9 +11,12 @@
 
 import asyncio
 import os
+import subprocess
+import uuid
 from typing import override
 
 from trae_agent.tools.base import Tool, ToolCallArguments, ToolError, ToolExecResult, ToolParameter
+from trae_agent.tools.run import decode_shell_output
 
 
 class _BashSession:
@@ -23,9 +26,7 @@ class _BashSession:
     _timed_out: bool
 
     command: str = "/bin/bash"
-    _output_delay: float = 0.2  # seconds
     _timeout: float = 120.0  # seconds
-    _sentinel: str = ",,,,bash-command-exit-__ERROR_CODE__-banner,,,,"  # `__ERROR_CODE__` will be replaced by `$?` or `!errorlevel!` later
 
     def __init__(self) -> None:
         self._started = False
@@ -49,9 +50,16 @@ class _BashSession:
                 preexec_fn=os.setsid,
             )
         else:
-            self._process = await asyncio.create_subprocess_shell(
-                "cmd.exe /v:on",  # enable delayed expansion to allow `echo !errorlevel!`
-                shell=True,
+            # A private console uses the Windows OEM code page without changing the
+            # caller's terminal. Suppress the startup banner and command echo.
+            self._process = await asyncio.create_subprocess_exec(
+                os.environ.get("COMSPEC", "cmd.exe"),
+                "/d",
+                "/q",
+                "/v:on",
+                "/k",
+                "prompt $+",
+                creationflags=subprocess.CREATE_NO_WINDOW,
                 bufsize=0,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -103,60 +111,64 @@ class _BashSession:
         assert self._process.stdout
         assert self._process.stderr
 
-        error_code = 0
+        windows = os.name == "nt"
+        marker = f",,,,bash-command-{uuid.uuid4().hex},,,,"
+        if windows:
+            # Record ERRORLEVEL first. CMD builtins such as echo otherwise inherit a
+            # previous command's failure. ver resets it without changing the workspace.
+            script = f"{command}\r\n@echo {marker}!errorlevel!&1>&2 echo {marker}&ver >nul\r\n"
+            try:
+                payload = script.encode("oem")
+            except UnicodeEncodeError as exc:
+                raise ToolError(
+                    "The Windows shell code page cannot represent this command. "
+                    "It was not executed. Use a Unicode-capable file tool instead."
+                ) from exc
+        else:
+            payload = f"(\n{command}\n); echo {marker}$?; echo {marker} >&2\n".encode()
 
-        sentinel_before, pivot, sentinel_after = self._sentinel.partition("__ERROR_CODE__")
-        assert pivot == "__ERROR_CODE__"
-
-        errcode_retriever = "!errorlevel!" if os.name == "nt" else "$?"
-        command_sep = "&" if os.name == "nt" else ";"
-
-        # send command to the process
-        self._process.stdin.write(
-            b"(\n"
-            + command.encode()
-            + f"\n){command_sep} echo {self._sentinel.replace('__ERROR_CODE__', errcode_retriever)}\n".encode()
-        )
-        await self._process.stdin.drain()
-
-        # read output from the process, until the sentinel is found
+        # Both pipes must be drained concurrently. Never decode a partial character
+        # or wait for EOF from a persistent shell.
         try:
             async with asyncio.timeout(self._timeout):
-                while True:
-                    await asyncio.sleep(self._output_delay)
-                    # if we read directly from stdout/stderr, it will wait forever for
-                    # EOF. use the StreamReader buffer directly instead.
-                    output: str = self._process.stdout._buffer.decode()  # type: ignore[attr-defined] # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]
-                    if sentinel_before in output:
-                        # strip the sentinel from output
-                        output, pivot, exit_banner = output.rpartition(sentinel_before)
-                        assert pivot
-
-                        # get error code inside banner
-                        error_code_str, pivot, _ = exit_banner.partition(sentinel_after)
-                        if not pivot or not error_code_str.isdecimal():
-                            continue
-
-                        error_code = int(error_code_str)
-                        break
-        except asyncio.TimeoutError:
+                self._process.stdin.write(payload)
+                await self._process.stdin.drain()
+                output, error = await asyncio.gather(
+                    self._read_frame(self._process.stdout, marker.encode("ascii")),
+                    self._read_frame(self._process.stderr, marker.encode("ascii")),
+                )
+                status = await self._process.stdout.readline()
+                await self._process.stderr.readline()  # marker's line ending
+                error_code = int(status)
+        except asyncio.TimeoutError as exc:
             self._timed_out = True
             raise ToolError(
-                f"timed out: bash has not returned in {self._timeout} seconds and must be restarted",
-            ) from None
+                f"timed out: bash has not returned in {self._timeout} seconds and must be restarted"
+            ) from exc
+        except asyncio.IncompleteReadError as exc:
+            raise ToolError(
+                "Shell exited before returning command status. Restart the session."
+            ) from exc
 
-        if output.endswith("\n"):  # pyright: ignore[reportUnknownMemberType]
-            output = output[:-1]  # pyright: ignore[reportUnknownVariableType]
+        if windows:
+            # CMD prints a CRLF before each prompt, even when the prompt is empty.
+            output = output.removeprefix(b"\r\n").removesuffix(b"\r\n")
+        return ToolExecResult(
+            output=decode_shell_output(output).removesuffix("\n").removesuffix("\r"),
+            error=decode_shell_output(error).removesuffix("\n").removesuffix("\r"),
+            error_code=error_code,
+        )
 
-        error: str = self._process.stderr._buffer.decode()  # type: ignore[attr-defined] # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType, reportAttributeAccessIssue]
-        if error.endswith("\n"):  # pyright: ignore[reportUnknownMemberType]
-            error = error[:-1]  # pyright: ignore[reportUnknownVariableType]
-
-        # clear the buffers so that the next output can be read correctly
-        self._process.stdout._buffer.clear()  # type: ignore[attr-defined] # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
-        self._process.stderr._buffer.clear()  # type: ignore[attr-defined] # pyright: ignore[reportUnknownMemberType, reportAttributeAccessIssue]
-
-        return ToolExecResult(output=output, error=error, error_code=error_code)  # pyright: ignore[reportUnknownArgumentType]
+    @staticmethod
+    async def _read_frame(stream: asyncio.StreamReader, marker: bytes) -> bytes:
+        """Collect one command's raw bytes, including outputs larger than the reader limit."""
+        chunks = bytearray()
+        while True:
+            try:
+                chunks.extend(await stream.readuntil(marker))
+                return bytes(chunks[: -len(marker)])
+            except asyncio.LimitOverrunError as exc:
+                chunks.extend(await stream.readexactly(exc.consumed))
 
 
 class BashTool(Tool):
