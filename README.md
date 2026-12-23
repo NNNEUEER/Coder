@@ -178,6 +178,10 @@ Simple 和 Rich 模式都需要输入 `y` 或 `yes` 并回车才会批准。拒�
 
 在已安装上述依赖的环境中，执行 `uv run --no-sync python -m unittest discover -s tests -v -b`。测试使用临时数据库和工作区、模拟模型响应及本地 MCP 子进程，无需模型密钥。Docker 调度测试使用模拟容器。
 
+## 自动化评测
+
+评测器通过独立子进程运行 Coder，支持按类别和用例筛选、模拟审批、注入中断、对照文件副作用并输出 JSON 和 Markdown 报告。运行方式见 [评测框架使用说明](docs/EVALUATION.md)，编写用例见 [JSONL 评测集规范](docs/EVALUATION_DATASET.md)。
+
 ## 上游与许可
 
 原作 [Trae Agent](https://github.com/bytedance/trae-agent) 由字节跳动及其关联方开发并开源。Coder 的核心代码基于上游提交 [`e839e55`](https://github.com/bytedance/trae-agent/tree/e839e559ac61bdd0e057c375dd1dee391fee797d)。原始设计与实验结果见 Trae Research Team 等作者的[技术报告](https://arxiv.org/abs/2507.23370)。

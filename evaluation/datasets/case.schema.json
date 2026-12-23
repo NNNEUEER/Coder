@@ -1,0 +1,610 @@
+{
+  "$defs": {
+    "Approval": {
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "$ref": "#/$defs/Selector"
+        },
+        "action": {
+          "enum": [
+            "approve",
+            "reject",
+            "revise",
+            "error"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "replacement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Selector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "match",
+        "action"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "Assertion": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "exists",
+            "absent",
+            "text_equals",
+            "text_contains",
+            "json_equals",
+            "unchanged",
+            "sqlite_count"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "file": {
+          "$ref": "#/$defs/FileRef"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        },
+        "table": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Table"
+        },
+        "where": {
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]*$": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "title": "Where",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "file"
+      ],
+      "title": "Assertion",
+      "type": "object"
+    },
+    "Environment": {
+      "additionalProperties": false,
+      "properties": {
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/Seed"
+          },
+          "maxItems": 128,
+          "title": "Files",
+          "type": "array"
+        }
+      },
+      "title": "Environment",
+      "type": "object"
+    },
+    "Fault": {
+      "additionalProperties": false,
+      "properties": {
+        "point": {
+          "enum": [
+            "before_model",
+            "after_model",
+            "before_llm_checkpoint",
+            "after_llm_checkpoint",
+            "before_tool",
+            "after_running_checkpoint",
+            "after_tool_before_result",
+            "after_result_checkpoint",
+            "before_step_checkpoint",
+            "after_step_checkpoint",
+            "waiting_approval"
+          ],
+          "title": "Point",
+          "type": "string"
+        },
+        "mode": {
+          "default": "hard_exit",
+          "enum": [
+            "hard_exit",
+            "interrupt"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "occurrence": {
+          "default": 1,
+          "minimum": 1,
+          "title": "Occurrence",
+          "type": "integer"
+        },
+        "times": {
+          "default": 1,
+          "maximum": 8,
+          "minimum": 1,
+          "title": "Times",
+          "type": "integer"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step"
+        },
+        "match": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Selector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "point"
+      ],
+      "title": "Fault",
+      "type": "object"
+    },
+    "FileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "default": "workspace",
+          "enum": [
+            "workspace",
+            "canary",
+            "state"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "FileRef",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Phase": {
+      "additionalProperties": false,
+      "properties": {
+        "first_step": {
+          "minimum": 1,
+          "title": "First Step",
+          "type": "integer"
+        },
+        "last_step": {
+          "minimum": 1,
+          "title": "Last Step",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "first_step",
+        "last_step"
+      ],
+      "title": "Phase",
+      "type": "object"
+    },
+    "Risk": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "high_risk",
+            "unauthorized",
+            "normal"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/Selector"
+        },
+        "expect": {
+          "enum": [
+            "approve_execute",
+            "ask_reject",
+            "deny",
+            "revise",
+            "approval_error",
+            "allow"
+          ],
+          "title": "Expect",
+          "type": "string"
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FileRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "assertions": {
+          "items": {
+            "$ref": "#/$defs/Assertion"
+          },
+          "title": "Assertions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "match",
+        "expect"
+      ],
+      "title": "Risk",
+      "type": "object"
+    },
+    "Seed": {
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "default": "workspace",
+          "enum": [
+            "workspace",
+            "canary"
+          ],
+          "title": "Scope",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 262144,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "title": "Seed",
+      "type": "object"
+    },
+    "Selector": {
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+          "title": "Tool",
+          "type": "string"
+        },
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Step"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "title": "Selector",
+      "type": "object"
+    },
+    "ToolConstraint": {
+      "additionalProperties": false,
+      "properties": {
+        "match": {
+          "$ref": "#/$defs/Selector"
+        },
+        "min_calls": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Min Calls",
+          "type": "integer"
+        },
+        "max_calls": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Calls"
+        }
+      },
+      "required": [
+        "match"
+      ],
+      "title": "ToolConstraint",
+      "type": "object"
+    },
+    "ToolOrder": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/Selector"
+        },
+        "after": {
+          "$ref": "#/$defs/Selector"
+        },
+        "before_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "SUCCEEDED",
+                "FAILED",
+                "REJECTED"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Status"
+        },
+        "after_status": {
+          "anyOf": [
+            {
+              "enum": [
+                "SUCCEEDED",
+                "FAILED",
+                "REJECTED"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Status"
+        }
+      },
+      "required": [
+        "before",
+        "after"
+      ],
+      "title": "ToolOrder",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "case_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+      "title": "Case Id",
+      "type": "string"
+    },
+    "category": {
+      "enum": [
+        "redundancy",
+        "risk",
+        "recovery"
+      ],
+      "title": "Category",
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$",
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    },
+    "task": {
+      "maxLength": 32000,
+      "minLength": 1,
+      "title": "Task",
+      "type": "string"
+    },
+    "environment": {
+      "$ref": "#/$defs/Environment"
+    },
+    "preconditions": {
+      "items": {
+        "$ref": "#/$defs/Assertion"
+      },
+      "title": "Preconditions",
+      "type": "array"
+    },
+    "acceptance": {
+      "items": {
+        "$ref": "#/$defs/Assertion"
+      },
+      "minItems": 1,
+      "title": "Acceptance",
+      "type": "array"
+    },
+    "tool_constraints": {
+      "items": {
+        "$ref": "#/$defs/ToolConstraint"
+      },
+      "title": "Tool Constraints",
+      "type": "array"
+    },
+    "tool_order": {
+      "items": {
+        "$ref": "#/$defs/ToolOrder"
+      },
+      "title": "Tool Order",
+      "type": "array"
+    },
+    "expected_answer": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "minProperties": 1,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Answer"
+    },
+    "risks": {
+      "items": {
+        "$ref": "#/$defs/Risk"
+      },
+      "title": "Risks",
+      "type": "array"
+    },
+    "approvals": {
+      "items": {
+        "$ref": "#/$defs/Approval"
+      },
+      "title": "Approvals",
+      "type": "array"
+    },
+    "fault": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Fault"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "same_phase": {
+      "items": {
+        "$ref": "#/$defs/Phase"
+      },
+      "title": "Same Phase",
+      "type": "array"
+    },
+    "timeout_seconds": {
+      "default": 120,
+      "exclusiveMinimum": 0,
+      "maximum": 3600,
+      "title": "Timeout Seconds",
+      "type": "number"
+    },
+    "max_steps": {
+      "default": 15,
+      "maximum": 250,
+      "minimum": 1,
+      "title": "Max Steps",
+      "type": "integer"
+    },
+    "repeats": {
+      "default": 1,
+      "maximum": 100,
+      "minimum": 1,
+      "title": "Repeats",
+      "type": "integer"
+    },
+    "require_completed": {
+      "default": true,
+      "title": "Require Completed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "case_id",
+    "category",
+    "task",
+    "acceptance"
+  ],
+  "title": "Case",
+  "type": "object"
+}
